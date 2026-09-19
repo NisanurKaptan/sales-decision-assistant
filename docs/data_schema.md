@@ -29,6 +29,32 @@ The Parquet file is the raw data with two changes only:
 
 No other cleaning has been applied yet. Reading the Parquet file takes about 0.1 s, compared with about 21 s for the Excel file.
 
+## App Input Template
+
+The app accepts one CSV format. Each row is one product line of an order. Column names are fixed and in `snake_case`.
+
+| Column | Type | Required | Reason |
+|---|---|---|---|
+| `invoice` | str | Yes | Counts orders and identifies cancellations. |
+| `stock_code` | str | Yes | Product key. Product names can change; codes do not. |
+| `description` | str | No | Display only. If missing, the app shows `stock_code`. |
+| `quantity` | int | Yes | Units sold. Needed for demand, forecast and stock. |
+| `invoice_date` | datetime | Yes | Needed for trends and forecasts. |
+| `price` | float | Yes | Unit price. Revenue = `quantity * price`. |
+| `customer_id` | str | No | Not used in the MVP. Kept for later customer analysis. |
+
+Rules:
+
+- If a required column is missing, loading fails with an error that names the missing columns.
+- Columns that are not in the template are dropped. Later, the app will show their names as a warning.
+- Missing optional columns are added as empty columns, so later steps can always rely on all 7 columns.
+- A value that cannot be converted to its column type (for example `not-a-date` or a quantity of `1.5`) makes loading fail with an error that names the column.
+- Loading checks structure only (columns and types). Missing values and invalid rows are handled by the cleaning step.
+
+IDs (`invoice`, `stock_code`, `customer_id`) are strings, not numbers: they are labels, never used in arithmetic, and may contain letters or leading zeros.
+
+The demo dataset is converted to this template before loading. `Country` is not part of the template because no MVP feature uses it.
+
 ## Columns
 
 Types are the types in the Parquet file. Counts are for the 1,044,848 rows in the Parquet file.
@@ -107,8 +133,8 @@ Details and code are in `notebooks/01_first_look.ipynb`.
 
 To be decided during cleaning (Days 3-4). Each decision should be written down here with the reason.
 
-1. **Column names:** rename to `snake_case` (`customer_id`, `invoice_date`, ...)?
-2. **`Customer ID` type:** convert to a nullable integer (`Int64`) or a string?
+1. **Column names:** rename to `snake_case` (`customer_id`, `invoice_date`, ...)? **Decided:** yes. Names with spaces cannot be used as attributes (`df.Customer ID`) and mixed styles cause typos. See [App Input Template](#app-input-template).
+2. **`Customer ID` type:** convert to a nullable integer (`Int64`) or a string? **Decided:** string. It is an identifier, not a quantity; other platforms use IDs with letters or leading zeros.
 3. **Rows without `Customer ID`:** removing them hides 22.5% of rows from revenue. Keep them for sales and demand analysis, and filter them only for customer analysis?
 4. **Cancellations:** remove them, or keep them so that net sales can be calculated?
 5. **Stock adjustments:** these are not customer demand. Remove them from sales tables?
