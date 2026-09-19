@@ -108,7 +108,7 @@ Details and code are in `notebooks/01_first_look.ipynb`.
 | # | Finding | Size | Status |
 |---|---|---|---|
 | 1 | The two Excel sheets overlap (2010-12-01 to 2010-12-09). | 22,523 rows | Fixed while loading |
-| 2 | Mixed types and awkward names: `Invoice` and `StockCode` mix numbers and text; `Customer ID` is a float and its name contains a space. | 3 columns | Types fixed in Parquet; names and `Customer ID` type open |
+| 2 | Mixed types and awkward names: `Invoice` and `StockCode` mix numbers and text; `Customer ID` is a float and its name contains a space. | 3 columns | Types fixed in Parquet; Decided (see Open Decisions 1-2) |
 | 3 | Missing values in `Customer ID` and `Description`. | 235,287 rows (22.52%) and 4,275 rows (0.41%) | Open |
 | 4 | Negative quantities have two meanings (see below). | 19,164 + 3,393 rows | Open |
 | 5 | Rows that are not product sales: zero prices, negative prices, non-product stock codes. | 6,024 zero-price rows, 5 negative-price rows | Open |
@@ -135,12 +135,15 @@ To be decided during cleaning (Days 3-4). Each decision should be written down h
 
 1. **Column names:** rename to `snake_case` (`customer_id`, `invoice_date`, ...)? **Decided:** yes. Names with spaces cannot be used as attributes (`df.Customer ID`) and mixed styles cause typos. See [App Input Template](#app-input-template).
 2. **`Customer ID` type:** convert to a nullable integer (`Int64`) or a string? **Decided:** string. It is an identifier, not a quantity; other platforms use IDs with letters or leading zeros.
-3. **Rows without `Customer ID`:** removing them hides 22.5% of rows from revenue. Keep them for sales and demand analysis, and filter them only for customer analysis?
-4. **Cancellations:** remove them, or keep them so that net sales can be calculated?
-5. **Stock adjustments:** these are not customer demand. Remove them from sales tables?
-6. **Non-product stock codes:** remove `POST`, `DOT`, `M`, `B` and similar codes from product-level tables?
-7. **Zero-price rows with positive quantity:** free samples or data errors? Keep or remove?
-8. **Identical rows:** real repeated lines or duplicates? Remove or keep?
-9. **Stock code case:** convert `StockCode` to upper case so `85123a` and `85123A` are one product?
-10. **Missing `Description`:** fill from other rows with the same `StockCode`, or leave empty?
-11. **Calendar gaps:** in the daily SKU table, fill days without sales with 0. Treat Saturdays and holidays as closed days, not as zero demand?
+3. **Rows without `Customer ID`:** removing them hides 22.5% of rows from revenue. Keep them for sales and demand analysis, and filter them only for customer analysis? **Decided:** keep. Demand analysis does not need the customer, and removing them would hide 22.5% of sales.
+4. **Cancellations:** remove them, or keep them so that net sales can be calculated? **Decided:** keep them as negative quantities. An order and its cancellation then add up to zero. Removing only the cancellation would keep orders that never happened (for example a line of 80,995 units that was cancelled the same day) and inflate demand. Cost: a cancellation on a later day creates a negative day, handled in the daily SKU table (Day 5).
+5. **Stock adjustments:** these are not customer demand. Remove them from sales tables? **Decided:** remove (rule: negative quantity on an invoice that does not start with `C`).
+6. **Non-product stock codes:** remove `POST`, `DOT`, `M`, `B` and similar codes from product-level tables? **Decided:** remove. Postage and fees are not product demand. The code list is a parameter of `clean_sales()` because every shop uses different codes; the list above is the default for the demo data. Gift vouchers (`GIFT_0001_...`) and `DCGS...` codes are still kept and need a later look.
+7. **Zero-price rows with positive quantity:** free samples or data errors? Keep or remove? **Decided:** remove every row with `price <= 0`. The meaning is unclear and the rows are few. Negative prices are never valid sales.
+8. **Identical rows:** real repeated lines or duplicates? Remove or keep? **Decided:** remove, and report how many. They cannot be verified and an export error is more likely. Impact is about 1% of rows.
+9. **Stock code case:** convert `StockCode` to upper case so `85123a` and `85123A` are one product? **Decided:** yes (also strip spaces), before any other rule that uses `stock_code`.
+10. **Missing `Description`:** fill from other rows with the same `StockCode`, or leave empty? **Decided:** leave empty. `description` is display only; the app shows `stock_code` instead.
+11. **Calendar gaps:** in the daily SKU table, fill days without sales with 0. Treat Saturdays and holidays as closed days, not as zero demand? (Day 5)
+12. **Rows with an empty required value** (`invoice`, `stock_code`, `quantity`, `invoice_date`, `price`): **Decided:** remove. A sale without a date, product, amount or price cannot be counted. The demo data has none, but user files may.
+
+Rules run in this order in `clean_sales()`: 12, 9, 6, 5, 7, 8. Each removed row is counted once, by the first rule that removes it.
