@@ -8,6 +8,7 @@ Run from the project root:
 import streamlit as st
 
 from sales_assistant.cleaning import clean_sales
+from sales_assistant.kpis import sales_between, sales_kpis
 from sales_assistant.loader import load_sales
 
 # Report keys from clean_sales() and the text shown for each of them.
@@ -45,6 +46,30 @@ except ValueError as error:
     # load_sales() explains which column or value is wrong.
     st.error(f"This file does not follow the input template. {error}")
     st.stop()
+
+st.header("Overview")
+
+first_day = clean["invoice_date"].min().date()
+last_day = clean["invoice_date"].max().date()
+period = st.date_input(
+    "Period",
+    value=(first_day, last_day),
+    min_value=first_day,
+    max_value=last_day,
+)
+# While the user is choosing, the widget returns only the start day.
+if len(period) != 2:
+    st.info("Choose the last day of the period.")
+    st.stop()
+
+kpis = sales_kpis(sales_between(clean, period[0], period[1]))
+
+col_revenue, col_units, col_orders, col_average = st.columns(4)
+col_revenue.metric("Net revenue", f"{kpis['revenue']:,.2f}")
+col_units.metric("Units sold", f"{kpis['units']:,}")
+col_orders.metric("Orders", f"{kpis['orders']:,}")
+col_average.metric("Average order value", f"{kpis['average_order_value']:,.2f}")
+st.caption("Cancellations are subtracted from revenue and units.")
 
 st.header("Data cleaning")
 
