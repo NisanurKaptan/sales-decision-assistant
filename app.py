@@ -9,6 +9,7 @@ import altair as alt
 import pandas as pd
 import streamlit as st
 
+from sales_assistant.alerts import falling_sales
 from sales_assistant.charts import top_products, weekday_revenue, weekly_revenue
 from sales_assistant.cleaning import clean_sales
 from sales_assistant.daily import daily_sku_sales
@@ -33,6 +34,8 @@ REMOVAL_LABELS = {
 
 FORECAST_WEEKS = 8  # the forecast is the average of this many weeks
 BACKTEST_WEEKS = 8  # the forecast is checked on this many past weeks
+FALLING_WEEKS = 4  # the last 4 weeks are compared with the 4 weeks before
+FALLING_THRESHOLD = 0.30  # a product is listed if it lost 30% or more
 
 # Service levels of reorder_points() in words that need no statistics.
 CAUTION_LABELS = {0.90: "Lean stock", 0.95: "Balanced", 0.99: "Extra safe"}
@@ -246,6 +249,9 @@ else:
         st.subheader("Net revenue by day of the week")
         st.altair_chart(revenue_bar_chart(weekday_revenue(selected), "weekday"))
 
+# One description per stock code, to show a name next to every code.
+product_names = clean.groupby("stock_code")["description"].first()
+
 st.header("When to reorder")
 
 weeks_in_data = weekly["week"].nunique()
@@ -283,9 +289,7 @@ else:
     forecast = moving_average_forecast(weekly, window=FORECAST_WEEKS)
     reorder = reorder_points(forecast, lead_time_weeks, service_level).assign(
         pattern=sales_pattern(forecast),
-        description=forecast["stock_code"].map(
-            clean.groupby("stock_code")["description"].first()
-        ),
+        description=forecast["stock_code"].map(product_names),
     )
     reorder = reorder.sort_values("reorder_point", ascending=False)
     active = reorder[reorder["forecast"] > 0]
@@ -366,6 +370,54 @@ else:
             "sales pattern.\n"
             "- A product marked as new has too few weeks of data."
         )
+
+st.header("Products with falling sales")
+
+falling = falling_sales(weekly, weeks=FALLING_WEEKS, threshold=FALLING_THRESHOLD)
+falling = falling.assign(description=falling["stock_code"].map(product_names))
+
+st.write(
+    f"These products sold at least {FALLING_THRESHOLD:.0%} fewer units in the "
+    f"last {FALLING_WEEKS} weeks than in the {FALLING_WEEKS} weeks before. "
+    "The products that lost the most units come first."
+)
+if weeks_in_data < 2 * FALLING_WEEKS:
+    st.info(
+        f"This part needs at least {2 * FALLING_WEEKS} complete weeks of sales. "
+        f"The file has {weeks_in_data}."
+    )
+elif falling.empty:
+    st.success("No product lost that much. Nothing to check here.")
+else:
+    st.metric("Products to check", f"{len(falling):,}")
+    for row in falling.head(3).itertuples():
+        st.markdown(
+            f"- **{row.stock_code} {row.description}** sold "
+            f"**{-row.change:.0%} less**: {row.previous:,.0f} units before, "
+            f"{row.recent:,.0f} units in the last {FALLING_WEEKS} weeks."
+        )
+    st.dataframe(
+        falling,
+        hide_index=True,
+        column_order=["stock_code", "description", "previous", "recent", "change"],
+        column_config={
+            "stock_code": st.column_config.TextColumn("Stock code"),
+            "description": st.column_config.TextColumn("Product"),
+            "previous": st.column_config.NumberColumn(
+                f"Units, {FALLING_WEEKS} weeks before", format="%,d"
+            ),
+            "recent": st.column_config.NumberColumn(
+                f"Units, last {FALLING_WEEKS} weeks", format="%,d"
+            ),
+            "change": st.column_config.NumberColumn("Change", format="percent"),
+        },
+    )
+    st.caption(
+        "A drop is not always a problem: a seasonal product falls after its "
+        "season, and a product that was out of stock could not be sold. "
+        "Products with fewer than 20 units in the earlier weeks, and products "
+        f"that are newer than {2 * FALLING_WEEKS} weeks, are not listed."
+    )
 
 st.header("Data cleaning")
 
