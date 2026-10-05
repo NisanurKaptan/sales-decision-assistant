@@ -136,7 +136,7 @@ def product_list(reorder: pd.DataFrame, weeks_used: int) -> None:
     st.subheader("All products")
     search_text = st.text_input(
         "Search by product name or stock code",
-        placeholder="Enter productname or stock code",
+        placeholder="Enter product name or stock code",
         type="search",  # shows a button that clears the text
         live=True,  # search while typing, without pressing Enter
     )
@@ -250,7 +250,8 @@ else:
         st.altair_chart(revenue_bar_chart(weekday_revenue(selected), "weekday"))
 
 # One description per stock code, to show a name next to every code.
-product_names = clean.groupby("stock_code")["description"].first()
+# Descriptions in exported files often end with spaces: "HARMONICA IN BOX ".
+product_names = clean.groupby("stock_code")["description"].first().str.strip()
 
 st.header("When to reorder")
 
