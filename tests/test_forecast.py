@@ -124,6 +124,13 @@ def test_backtest_skips_a_product_without_history():
     assert result["stock_code"].tolist() == ["OLD"]
 
 
+def test_backtest_needs_more_weeks_than_test_weeks():
+    weekly = make_weekly(A=[10, 20])
+
+    with pytest.raises(ValueError, match="more than 2 weeks"):
+        backtest(weekly, test_weeks=2)
+
+
 def test_wape_is_total_error_divided_by_total_actual():
     actual = pd.Series([10.0, 0.0, 30.0])
     forecast = pd.Series([12.0, 3.0, 25.0])

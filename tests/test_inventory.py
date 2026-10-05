@@ -1,7 +1,12 @@
 import pandas as pd
 import pytest
 
-from sales_assistant.inventory import REORDER_COLUMNS, reorder_points
+from sales_assistant.inventory import (
+    REORDER_COLUMNS,
+    reorder_points,
+    sales_pattern,
+    search_products,
+)
 
 
 def make_forecast(*rows: tuple[str, float, float]) -> pd.DataFrame:
@@ -69,3 +74,58 @@ def test_unknown_service_level_raises():
 def test_lead_time_must_be_positive():
     with pytest.raises(ValueError, match="lead_time_weeks"):
         reorder_points(make_forecast(("A", 1.0, 1.0)), lead_time_weeks=0)
+
+
+def test_sales_pattern_compares_the_spread_with_the_average():
+    forecast = make_forecast(
+        ("STEADY", 100.0, 20.0),  # spread is 20% of the average
+        ("VARIABLE", 100.0, 70.0),
+        ("IRREGULAR", 100.0, 150.0),
+    )
+
+    assert sales_pattern(forecast).tolist() == ["Steady", "Variable", "Irregular"]
+
+
+def test_sales_pattern_of_a_product_without_sales():
+    forecast = make_forecast(("A", 0.0, 0.0))
+
+    assert sales_pattern(forecast).tolist() == ["No recent sales"]
+
+
+def test_sales_pattern_of_a_new_product():
+    forecast = make_forecast(("A", 100.0, 0.0)).assign(weeks_used=2)
+
+    assert sales_pattern(forecast).tolist() == ["New"]  # too few weeks to say "Steady"
+
+
+PRODUCTS = pd.DataFrame(
+    {
+        "stock_code": ["85123A", "22423", "POST1"],
+        "description": ["WHITE HANGING HEART", "REGENCY CAKESTAND 3 TIER", None],
+    }
+)
+
+
+def test_search_finds_a_part_of_the_description_in_any_case():
+    found = search_products(PRODUCTS, "cake")
+
+    assert found["stock_code"].tolist() == ["22423"]
+
+
+def test_search_finds_a_part_of_the_stock_code():
+    found = search_products(PRODUCTS, "85123")
+
+    assert found["stock_code"].tolist() == ["85123A"]
+
+
+def test_empty_search_returns_all_products():
+    assert len(search_products(PRODUCTS, "  ")) == 3
+
+
+def test_search_without_a_match_returns_no_products():
+    assert search_products(PRODUCTS, "umbrella").empty
+
+
+def test_search_text_is_not_a_pattern():
+    # As a pattern, "." would match every character and so every product.
+    assert search_products(PRODUCTS, ".").empty

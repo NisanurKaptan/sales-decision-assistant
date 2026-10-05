@@ -55,3 +55,45 @@ def reorder_points(
         reorder_point=np.ceil(lead_time_demand + safety_stock).astype("int64"),
     )
     return result[REORDER_COLUMNS]
+
+
+def sales_pattern(forecast: pd.DataFrame, min_weeks: int = 4) -> pd.Series:
+    """Describe in one word how regular the weekly sales of each product are.
+
+    `forecast` is the table returned by moving_average_forecast().
+    The pattern compares the spread with the average (demand_std / forecast):
+
+    - "No recent sales": nothing was sold in the forecast weeks.
+    - "New": fewer than `min_weeks` weeks of data, too few to judge.
+    - "Steady": the spread is less than half of the average.
+    - "Variable": the spread is less than the average.
+    - "Irregular": the spread is as large as the average or larger.
+    """
+    has_sales = forecast["forecast"] > 0
+    # where() keeps the division away from products with forecast 0.
+    spread = forecast["demand_std"] / forecast["forecast"].where(has_sales)
+
+    pattern = pd.Series("Irregular", index=forecast.index)
+    pattern[spread < 1] = "Variable"
+    pattern[spread < 0.5] = "Steady"
+    pattern[forecast["weeks_used"] < min_weeks] = "New"
+    pattern[~has_sales] = "No recent sales"
+    return pattern
+
+
+def search_products(products: pd.DataFrame, text: str) -> pd.DataFrame:
+    """Return the products whose stock code or description contains `text`.
+
+    Upper and lower case are treated as the same. An empty text returns all
+    products. The text is searched as it is typed: "." or "*" have no special
+    meaning.
+    """
+    text = text.strip()
+    if not text:
+        return products
+
+    def contains(column: str) -> pd.Series:
+        # na=False: a product without a description does not match.
+        return products[column].str.contains(text, case=False, regex=False, na=False)
+
+    return products[contains("stock_code") | contains("description")]

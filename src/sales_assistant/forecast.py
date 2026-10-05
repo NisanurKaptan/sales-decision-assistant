@@ -66,8 +66,15 @@ def backtest(
     For every test week, only the weeks before it are used. The result has
     one row per product and test week: stock_code, week, actual and forecast.
     A product that first sells in a test week has no history, so it is skipped.
+
+    Raises ValueError if there are not more weeks than `test_weeks`, because
+    the first test week needs at least one week before it.
     """
     wide = _one_column_per_product(weekly)
+    if len(wide) <= test_weeks:
+        raise ValueError(
+            f"backtest needs more than {test_weeks} weeks, but there are {len(wide)}"
+        )
     results = []
     for position in range(len(wide) - test_weeks, len(wide)):
         history = wide.iloc[:position]  # stops before the test week

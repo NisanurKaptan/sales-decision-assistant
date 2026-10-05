@@ -11,6 +11,14 @@ import streamlit as st
 
 from sales_assistant.charts import top_products, weekday_revenue, weekly_revenue
 from sales_assistant.cleaning import clean_sales
+from sales_assistant.daily import daily_sku_sales
+from sales_assistant.forecast import (
+    backtest,
+    moving_average_forecast,
+    wape,
+    weekly_sku_sales,
+)
+from sales_assistant.inventory import reorder_points, sales_pattern, search_products
 from sales_assistant.kpis import sales_between, sales_kpis
 from sales_assistant.loader import load_sales
 
@@ -23,15 +31,31 @@ REMOVAL_LABELS = {
     "duplicate": "Duplicate row",
 }
 
+FORECAST_WEEKS = 8  # the forecast is the average of this many weeks
+BACKTEST_WEEKS = 8  # the forecast is checked on this many past weeks
+
+# Service levels of reorder_points() in words that need no statistics.
+CAUTION_LABELS = {0.90: "Lean stock", 0.95: "Balanced", 0.99: "Extra safe"}
+
+# One sentence per sales pattern, used to explain the buffer of a product.
+PATTERN_SENTENCES = {
+    "Steady": "Its sales are about the same every week.",
+    "Variable": "Its sales change from week to week.",
+    "Irregular": "Its sales are irregular: some weeks a lot, some weeks nothing.",
+    "New": "It is new, so there are only a few weeks of data.",
+}
+
 
 @st.cache_data(show_spinner="Reading and cleaning the file...")
 def prepare_sales(file):
-    """Load and clean an uploaded file.
+    """Load and clean an uploaded file, and sum it per product and week.
 
     Streamlit runs this whole script again after every click. The cache keeps
     the result, so the same file is read and cleaned only once.
     """
-    return clean_sales(load_sales(file))
+    clean, report = clean_sales(load_sales(file))
+    weekly = weekly_sku_sales(daily_sku_sales(clean))
+    return clean, report, weekly
 
 
 def revenue_line_chart(weekly: pd.DataFrame) -> alt.LayerChart:
@@ -56,6 +80,28 @@ def revenue_line_chart(weekly: pd.DataFrame) -> alt.LayerChart:
     return alt.layer(base.mark_line(), points)
 
 
+def product_weeks_chart(product_weeks: pd.DataFrame, forecast: float) -> alt.LayerChart:
+    """Draw the weekly units of one product with its forecast as a dashed line."""
+    bars = (
+        alt.Chart(product_weeks)
+        .mark_bar()
+        .encode(
+            x=alt.X("week:T", title="Week (starts on Monday)"),
+            y=alt.Y("quantity:Q", title="Units sold"),
+            tooltip=[
+                alt.Tooltip("week:T", title="Week of"),
+                alt.Tooltip("quantity:Q", title="Units sold", format=",.0f"),
+            ],
+        )
+    )
+    expected = (
+        alt.Chart(pd.DataFrame({"forecast": [forecast]}))
+        .mark_rule(strokeDash=[6, 4], strokeWidth=2)
+        .encode(y="forecast:Q")
+    )
+    return alt.layer(bars, expected).properties(height=260)
+
+
 def revenue_bar_chart(table: pd.DataFrame, category: str) -> alt.Chart:
     """Draw horizontal revenue bars in the order of the table, without zoom."""
     return (
@@ -77,6 +123,74 @@ def revenue_bar_chart(table: pd.DataFrame, category: str) -> alt.Chart:
     )
 
 
+@st.fragment
+def product_list(reorder: pd.DataFrame, weeks_used: int) -> None:
+    """Show the searchable list of all products.
+
+    A fragment runs again on its own: typing in the search box updates only
+    this list, and the rest of the page is not calculated again.
+    """
+    st.subheader("All products")
+    search_text = st.text_input(
+        "Search by product name or stock code",
+        placeholder="Enter productname or stock code",
+        type="search",  # shows a button that clears the text
+        live=True,  # search while typing, without pressing Enter
+    )
+    show_all = st.checkbox(
+        f"Also show products without sales in the last {weeks_used} weeks"
+    )
+    active = reorder[reorder["forecast"] > 0]
+    listed = search_products(reorder if show_all else active, search_text)
+    if search_text.strip():
+        found = (
+            "1 product matches"
+            if len(listed) == 1
+            else f"{len(listed):,} products match"
+        )
+        st.caption(f'{found} "{search_text.strip()}".')
+    st.dataframe(
+        listed,
+        hide_index=True,
+        column_order=[
+            "stock_code",
+            "description",
+            "forecast",
+            "reorder_point",
+            "pattern",
+        ],
+        column_config={
+            "stock_code": st.column_config.TextColumn("Stock code"),
+            "description": st.column_config.TextColumn("Product"),
+            "forecast": st.column_config.NumberColumn(
+                "Sells per week",
+                format="%,.1f",
+                help=f"Average units sold per week in the last {weeks_used} weeks.",
+            ),
+            "reorder_point": st.column_config.NumberColumn(
+                "Order again at",
+                format="%,d",
+                help="Place a new order when your stock falls to this many units.",
+            ),
+            "pattern": st.column_config.TextColumn(
+                "Sales pattern",
+                help=(
+                    "Steady: about the same every week. Variable: changes "
+                    "from week to week. Irregular: some weeks a lot, some "
+                    "weeks nothing; the number is less reliable. New: too "
+                    "few weeks of data."
+                ),
+            ),
+        },
+    )
+    st.download_button(
+        "Download this list with all details (CSV)",
+        data=listed.to_csv(index=False),
+        file_name="reorder_points.csv",
+        mime="text/csv",
+    )
+
+
 st.set_page_config(page_title="Sales Decision Assistant", layout="wide")
 st.title("Sales Decision Assistant")
 
@@ -87,7 +201,7 @@ if uploaded_file is None:
     st.stop()
 
 try:
-    clean, report = prepare_sales(uploaded_file)
+    clean, report, weekly = prepare_sales(uploaded_file)
 except ValueError as error:
     # load_sales() explains which column or value is wrong.
     st.error(f"This file does not follow the input template. {error}")
@@ -131,6 +245,127 @@ else:
     with col_weekdays:
         st.subheader("Net revenue by day of the week")
         st.altair_chart(revenue_bar_chart(weekday_revenue(selected), "weekday"))
+
+st.header("When to reorder")
+
+weeks_in_data = weekly["week"].nunique()
+if weeks_in_data == 0:
+    st.info("This part needs at least one complete week (Monday to Sunday) of sales.")
+else:
+    weeks_used = min(FORECAST_WEEKS, weeks_in_data)
+    st.write(
+        "For each product, this shows the stock level at which you should place "
+        f"a new order. It is based on the last {weeks_used} complete weeks of "
+        f"sales in the file (up to the week of {weekly['week'].max():%d %B %Y}). "
+        "The period chosen above does not change it."
+    )
+
+    col_lead_time, col_caution = st.columns(2)
+    lead_time_weeks = col_lead_time.number_input(
+        "How many weeks does a delivery take?",
+        min_value=1,
+        max_value=26,
+        value=2,
+        help="The time between placing an order and having the goods in stock.",
+    )
+    service_level = col_caution.radio(
+        "How careful do you want to be?",
+        options=list(CAUTION_LABELS),
+        index=1,
+        format_func=CAUTION_LABELS.get,
+        horizontal=True,
+        help=(
+            "More careful means a bigger buffer: you run out of stock less "
+            "often, but you keep more stock."
+        ),
+    )
+
+    forecast = moving_average_forecast(weekly, window=FORECAST_WEEKS)
+    reorder = reorder_points(forecast, lead_time_weeks, service_level).assign(
+        pattern=sales_pattern(forecast),
+        description=forecast["stock_code"].map(
+            clean.groupby("stock_code")["description"].first()
+        ),
+    )
+    reorder = reorder.sort_values("reorder_point", ascending=False)
+    active = reorder[reorder["forecast"] > 0]
+
+    if active.empty:
+        st.info(f"No product was sold in the last {weeks_used} weeks.")
+    else:
+        st.subheader("Look at one product")
+        product = st.selectbox(
+            "Product (type to search)",
+            options=active.index,
+            format_func=lambda row: (
+                f"{active.loc[row, 'stock_code']} {active.loc[row, 'description']}"
+            ),
+        )
+        chosen = active.loc[product]
+
+        col_answer, col_chart = st.columns(2)
+        with col_answer:
+            st.metric(
+                "Order again when your stock falls to",
+                f"{chosen['reorder_point']:,} units",
+            )
+            st.markdown(
+                f"- It sells about **{chosen['forecast']:,.0f} units per week** "
+                f"(average of the last {chosen['weeks_used']} weeks).\n"
+                f"- A delivery takes {lead_time_weeks} weeks. In that time you "
+                f"sell about **{chosen['lead_time_demand']:,.0f} units**.\n"
+                f"- {PATTERN_SENTENCES[chosen['pattern']]} That is why "
+                f"**{chosen['safety_stock']:,.0f} extra units** are added as a "
+                "buffer."
+            )
+        with col_chart:
+            product_weeks = weekly[weekly["stock_code"] == chosen["stock_code"]]
+            st.altair_chart(
+                product_weeks_chart(product_weeks.tail(26), chosen["forecast"])
+            )
+            st.caption(
+                "Units sold per week in the last 26 weeks. The dashed line is "
+                "the expected sales per week."
+            )
+
+        product_list(reorder, weeks_used)
+
+    with st.expander("How reliable are these numbers?"):
+        if weeks_in_data > BACKTEST_WEEKS:
+            tested = backtest(weekly, window=FORECAST_WEEKS, test_weeks=BACKTEST_WEEKS)
+            naive = backtest(weekly, window=1, test_weeks=BACKTEST_WEEKS)
+            error = wape(tested["actual"], tested["forecast"])
+            naive_error = wape(naive["actual"], naive["forecast"])
+            st.write(
+                f"We tested the method on the last {BACKTEST_WEEKS} weeks: each "
+                "week was predicted with only the weeks before it, and then "
+                "compared with what was really sold."
+            )
+            col_error, col_naive = st.columns(2)
+            col_error.metric("Error of this method", f"{error:.0%}")
+            col_naive.metric(
+                'Error of guessing "same as last week"', f"{naive_error:.0%}"
+            )
+            st.write(
+                f"An error of {error:.0%} means: for every 100 units sold, the "
+                f"predictions for single products were off by about "
+                f"{error * 100:.0f} units in total. Sales of one product in one "
+                "week are hard to predict, so use the numbers as a guide, not "
+                "as a promise."
+            )
+        else:
+            st.write(
+                f"The file has too few weeks to test the method. A test needs "
+                f"more than {BACKTEST_WEEKS} complete weeks."
+            )
+        st.markdown(
+            "Known limits:\n"
+            "- The method does not know seasons. A product that sells only "
+            "before Christmas still gets a high number in December.\n"
+            "- The buffer is often too small for products with an irregular "
+            "sales pattern.\n"
+            "- A product marked as new has too few weeks of data."
+        )
 
 st.header("Data cleaning")
 
