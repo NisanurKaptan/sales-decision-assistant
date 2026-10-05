@@ -35,31 +35,16 @@ def prepare_sales(file):
 
 
 def revenue_line_chart(weekly: pd.DataFrame) -> alt.LayerChart:
-    """Draw weekly revenue as a line that zooms only after a click.
+    """Draw weekly revenue as a line, without zoom.
 
-    Without this, the mouse wheel zooms the chart while the user only wants
-    to scroll down the page.
+    Without zoom, the mouse wheel always scrolls the page.
     """
-    # True after a click on the chart, False again after a double click.
-    is_active = "length(data('active_store')) > 0"
-    active = alt.selection_point(
-        name="active", on="click", nearest=True, fields=["week"], clear="dblclick"
-    )
-    # The part in [ ] is a condition: the wheel and the drag are ignored
-    # until the chart is active. A double click also resets the zoom.
-    zoom = alt.selection_interval(
-        bind="scales",
-        encodings=["x"],
-        zoom=f"wheel![{is_active}]",
-        translate=f"[pointerdown[{is_active}], window:pointerup] > window:pointermove!",
-    )
-
     base = alt.Chart(weekly).encode(
         x=alt.X("week:T", title="Week (starts on Monday)"),
         y=alt.Y("revenue:Q", title="Net revenue"),
     )
-    # The points catch the click and show the tooltip. They are hidden when
-    # there are many weeks, and visible when a line would be too short to see.
+    # The points show the tooltip. They are hidden when there are many weeks,
+    # and visible when a line would be too short to see.
     points = base.mark_point(
         size=200, filled=True, opacity=1 if len(weekly) <= 12 else 0
     ).encode(
@@ -68,7 +53,7 @@ def revenue_line_chart(weekly: pd.DataFrame) -> alt.LayerChart:
             alt.Tooltip("revenue:Q", title="Net revenue", format=",.2f"),
         ]
     )
-    return alt.layer(base.mark_line(), points.add_params(active)).add_params(zoom)
+    return alt.layer(base.mark_line(), points)
 
 
 def revenue_bar_chart(table: pd.DataFrame, category: str) -> alt.Chart:
@@ -138,10 +123,6 @@ if selected.empty:
 else:
     st.subheader("Net revenue per week")
     st.altair_chart(revenue_line_chart(weekly_revenue(selected)))
-    st.caption(
-        "Click the chart to zoom with the mouse wheel and to drag it. "
-        "Double-click to reset."
-    )
 
     col_products, col_weekdays = st.columns(2)
     with col_products:
